@@ -1,5 +1,38 @@
 import { and, asc, desc, eq } from 'drizzle-orm';
-import { db } from './index.ts';
+import { db, isDatabaseConfigured } from './index.ts';
+import {
+  localAddSocialAccountPost,
+  localCreateBrandAsset,
+  localCreateContentProject,
+  localCreatePerformancePrediction,
+  localCreatePostAnalytics,
+  localCreateSocialPublishLog,
+  localCreateWorkspace,
+  localDeleteBrandAsset,
+  localDeleteContentProject,
+  localDeleteSocialAccountAudit,
+  localDeleteSocialAccountPost,
+  localDeleteWorkspace,
+  localEnsureUserHasDefaultWorkspace,
+  localGetContentProject,
+  localGetOrCreateUser,
+  localGetSocialAccountAudit,
+  localGetWorkspace,
+  localListBrandAssets,
+  localListContentProjects,
+  localListPerformancePredictions,
+  localListPersonaActivityLogs,
+  localListPostAnalytics,
+  localListSocialAccountAudits,
+  localListSocialPublishLogs,
+  localListUsers,
+  localListWorkspaces,
+  localUpdateBrandAsset,
+  localUpdateContentProject,
+  localUpdateWorkspace,
+  localUpsertPersonaActivityLog,
+  localUpsertSocialAccountAudit,
+} from './localStore.ts';
 import {
   brandAssets,
   brandWorkspaces,
@@ -52,6 +85,7 @@ const userCache = new Map<
 const USER_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export async function getOrCreateUser(uid: string, email: string, displayName?: string | null) {
+  if (!isDatabaseConfigured()) return localGetOrCreateUser(uid, email, displayName);
   const normalizedDisplay = displayName ?? null;
   const cached = userCache.get(uid);
   if (
@@ -105,6 +139,23 @@ export async function getOrCreateUser(uid: string, email: string, displayName?: 
   }
 }
 
+export async function listUsers() {
+  if (!isDatabaseConfigured()) return localListUsers();
+  try {
+    return await db
+      .select({
+        uid: users.uid,
+        email: users.email,
+        displayName: users.displayName,
+        createdAt: users.createdAt,
+      })
+      .from(users)
+      .orderBy(asc(users.createdAt));
+  } catch (error) {
+    dbError('listUsers', error);
+  }
+}
+
 export interface CreateWorkspaceInput {
   name: string;
   tagline?: string;
@@ -125,6 +176,7 @@ export interface CreateWorkspaceInput {
 }
 
 export async function listWorkspaces(userId: number) {
+  if (!isDatabaseConfigured()) return localListWorkspaces(userId);
   try {
     return await db
       .select()
@@ -137,6 +189,7 @@ export async function listWorkspaces(userId: number) {
 }
 
 export async function getWorkspace(userId: number, workspaceId: string) {
+  if (!isDatabaseConfigured()) return localGetWorkspace(userId, workspaceId);
   try {
     const [row] = await db
       .select()
@@ -150,6 +203,7 @@ export async function getWorkspace(userId: number, workspaceId: string) {
 }
 
 export async function createWorkspace(userId: number, input: CreateWorkspaceInput) {
+  if (!isDatabaseConfigured()) return localCreateWorkspace(userId, input);
   try {
     const cleanPillars =
       input.contentPillars && input.contentPillars.length > 0
@@ -226,6 +280,7 @@ export async function createWorkspace(userId: number, input: CreateWorkspaceInpu
 }
 
 export async function ensureUserHasDefaultWorkspace(userId: number) {
+  if (!isDatabaseConfigured()) return localEnsureUserHasDefaultWorkspace(userId);
   if (userHasWorkspaceIds.has(userId)) {
     const existing = await listWorkspaces(userId);
     if (existing.length > 0) return existing;
@@ -263,6 +318,7 @@ export async function updateWorkspace(
   workspaceId: string,
   patch: Partial<CreateWorkspaceInput>,
 ) {
+  if (!isDatabaseConfigured()) return localUpdateWorkspace(userId, workspaceId, patch);
   try {
     const [updated] = await db
       .update(brandWorkspaces)
@@ -311,6 +367,7 @@ export async function updateWorkspace(
 }
 
 export async function deleteWorkspace(userId: number, workspaceId: string) {
+  if (!isDatabaseConfigured()) return localDeleteWorkspace(userId, workspaceId);
   try {
     const [deleted] = await db
       .delete(brandWorkspaces)
@@ -328,6 +385,7 @@ export async function listBrandAssets(
   workspaceId: string,
   assetType?: string,
 ) {
+  if (!isDatabaseConfigured()) return localListBrandAssets(userId, workspaceId, assetType);
   try {
     const conditions = assetType
       ? and(
@@ -358,6 +416,7 @@ export async function createBrandAsset(
     metadata?: Record<string, unknown>;
   },
 ) {
+  if (!isDatabaseConfigured()) return localCreateBrandAsset(userId, workspaceId, input);
   try {
     const [row] = await db
       .insert(brandAssets)
@@ -388,6 +447,7 @@ export async function updateBrandAsset(
     metadata: Record<string, unknown>;
   }>,
 ) {
+  if (!isDatabaseConfigured()) return localUpdateBrandAsset(userId, workspaceId, assetId, patch);
   try {
     const [row] = await db
       .update(brandAssets)
@@ -411,6 +471,7 @@ export async function deleteBrandAsset(
   workspaceId: string,
   assetId: string,
 ) {
+  if (!isDatabaseConfigured()) return localDeleteBrandAsset(userId, workspaceId, assetId);
   try {
     const [row] = await db
       .delete(brandAssets)
@@ -433,6 +494,7 @@ export async function listContentProjects(
   workspaceId: string,
   status?: string,
 ) {
+  if (!isDatabaseConfigured()) return localListContentProjects(userId, workspaceId, status);
   try {
     const conditions = status
       ? and(
@@ -460,6 +522,7 @@ export async function getContentProject(
   workspaceId: string,
   projectId: string,
 ) {
+  if (!isDatabaseConfigured()) return localGetContentProject(userId, workspaceId, projectId);
   try {
     const [row] = await db
       .select()
@@ -496,6 +559,7 @@ export async function createContentProject(
     scheduledFor?: Date | null;
   },
 ) {
+  if (!isDatabaseConfigured()) return localCreateContentProject(userId, workspaceId, input);
   try {
     const [row] = await db
       .insert(contentProjects)
@@ -540,6 +604,7 @@ export async function updateContentProject(
     scheduledFor: Date | null;
   }>,
 ) {
+  if (!isDatabaseConfigured()) return localUpdateContentProject(userId, workspaceId, projectId, patch);
   try {
     const [row] = await db
       .update(contentProjects)
@@ -566,6 +631,7 @@ export async function deleteContentProject(
   workspaceId: string,
   projectId: string,
 ) {
+  if (!isDatabaseConfigured()) return localDeleteContentProject(userId, workspaceId, projectId);
   try {
     const [row] = await db
       .delete(contentProjects)
@@ -584,6 +650,7 @@ export async function deleteContentProject(
 }
 
 export async function listPostAnalytics(userId: number, workspaceId: string) {
+  if (!isDatabaseConfigured()) return localListPostAnalytics(userId, workspaceId);
   try {
     return await db
       .select({
@@ -628,6 +695,7 @@ export async function createPostAnalytics(
     notes?: string | null;
   },
 ) {
+  if (!isDatabaseConfigured()) return localCreatePostAnalytics(userId, workspaceId, input);
   try {
     const owned = await getContentProject(userId, workspaceId, input.projectId);
     if (!owned) {
@@ -660,6 +728,9 @@ export async function listPersonaActivityLogs(
   targetPersona?: string,
   platform?: string,
 ) {
+  if (!isDatabaseConfigured()) {
+    return localListPersonaActivityLogs(userId, workspaceId, targetPersona, platform);
+  }
   try {
     const conditions = [
       eq(personaActivityLogs.userId, userId),
@@ -690,6 +761,7 @@ export async function upsertPersonaActivityLog(
     sampleSize?: number;
   },
 ) {
+  if (!isDatabaseConfigured()) return localUpsertPersonaActivityLog(userId, workspaceId, input);
   try {
     const existing = await db
       .select()
@@ -746,6 +818,7 @@ export async function listSocialPublishLogs(
   workspaceId: string,
   projectId?: string,
 ) {
+  if (!isDatabaseConfigured()) return localListSocialPublishLogs(userId, workspaceId, projectId);
   try {
     const cond = projectId
       ? and(
@@ -793,6 +866,7 @@ export async function createSocialPublishLog(
     message: string;
   },
 ) {
+  if (!isDatabaseConfigured()) return localCreateSocialPublishLog(userId, workspaceId, input);
   try {
     const owned = await getContentProject(userId, workspaceId, input.projectId);
     if (!owned) return null;
@@ -821,6 +895,7 @@ export async function listPerformancePredictions(
   workspaceId: string,
   projectId?: string,
 ) {
+  if (!isDatabaseConfigured()) return localListPerformancePredictions(userId, workspaceId, projectId);
   try {
     const cond = projectId
       ? and(
@@ -860,6 +935,7 @@ export async function createPerformancePrediction(
     optimizationTips: OptimizationTip[];
   },
 ) {
+  if (!isDatabaseConfigured()) return localCreatePerformancePrediction(userId, workspaceId, input);
   try {
     const owned = await getContentProject(userId, workspaceId, input.projectId);
     if (!owned) return null;
@@ -973,6 +1049,7 @@ export async function listSocialAccountAudits(
   workspaceId: string,
   platform?: SocialAuditPlatform,
 ): Promise<SocialAccountAudit[]> {
+  if (!isDatabaseConfigured()) return localListSocialAccountAudits(userId, workspaceId, platform);
   try {
     const cond = platform
       ? and(
@@ -1023,6 +1100,7 @@ export async function getSocialAccountAudit(
   workspaceId: string,
   accountId: string,
 ): Promise<SocialAccountAudit | null> {
+  if (!isDatabaseConfigured()) return localGetSocialAccountAudit(userId, workspaceId, accountId);
   try {
     const [acc] = await db
       .select()
@@ -1061,6 +1139,9 @@ export async function upsertSocialAccountAudit(
   workspaceId: string,
   input: UpsertSocialAccountAuditInput,
 ): Promise<SocialAccountAudit> {
+  if (!isDatabaseConfigured()) {
+    return localUpsertSocialAccountAudit(userId, workspaceId, { ...input, privateReason: null });
+  }
   try {
     const existing = await db
       .select()
@@ -1183,6 +1264,7 @@ export async function addSocialAccountPost(
     sourceMethod?: 'account_scan' | 'post_link';
   },
 ): Promise<{ account: SocialAccountAudit; post: SocialAccountPost } | null> {
+  if (!isDatabaseConfigured()) return localAddSocialAccountPost(userId, workspaceId, accountId, post);
   try {
     const account = await getSocialAccountAudit(userId, workspaceId, accountId);
     if (!account) return null;
@@ -1248,6 +1330,7 @@ export async function deleteSocialAccountAudit(
   workspaceId: string,
   accountId: string,
 ) {
+  if (!isDatabaseConfigured()) return localDeleteSocialAccountAudit(userId, workspaceId, accountId);
   try {
     const [deleted] = await db
       .delete(socialAccountAudits)
@@ -1271,6 +1354,9 @@ export async function deleteSocialAccountPost(
   accountId: string,
   postId: string,
 ) {
+  if (!isDatabaseConfigured()) {
+    return localDeleteSocialAccountPost(userId, workspaceId, accountId, postId);
+  }
   try {
     const [deleted] = await db
       .delete(socialAccountPosts)

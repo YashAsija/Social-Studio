@@ -1,35 +1,46 @@
 import type { Request, Response, NextFunction } from 'express';
-import type { DecodedIdToken } from 'firebase-admin/auth';
-import { adminAuth } from '../lib/firebase-admin.ts';
+
+export interface LocalAuthUser {
+  uid: string;
+  email?: string;
+  name?: string;
+  isGuest?: boolean;
+}
 
 export interface AuthRequest extends Request {
-  user?: DecodedIdToken;
+  user?: LocalAuthUser;
+}
+
+function sanitizeHeaderValue(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  return raw.trim().slice(0, maxLen);
+}
+
+function sanitizeAccountUid(raw: unknown): string {
+  const cleaned = sanitizeHeaderValue(raw, 80).replace(/[^a-zA-Z0-9._:-]/g, '');
+  return cleaned || 'guest-default';
 }
 
 export const requireAuth = async (
   req: AuthRequest,
-  res: Response,
+  _res: Response,
   next: NextFunction,
 ): Promise<void> => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Unauthorized: Missing token' });
-    return;
-  }
+  const rawUid = req.headers['x-account-uid'];
+  const rawName = req.headers['x-account-name'];
+  const rawEmail = req.headers['x-account-email'];
 
-  const token = authHeader.slice('Bearer '.length).trim();
-  if (!token) {
-    res.status(401).json({ error: 'Unauthorized: Empty token' });
-    return;
-  }
+  const uid = sanitizeAccountUid(rawUid);
+  const isGuest = uid.startsWith('guest-');
+  const name =
+    sanitizeHeaderValue(rawName, 80) || (isGuest ? 'Guest Account' : 'Workspace Account');
+  const email = sanitizeHeaderValue(rawEmail, 120) || `${uid}@local.studio`;
 
-  try {
-    req.user = await adminAuth.verifyIdToken(token);
-    next();
-    return;
-  } catch (error) {
-    console.error('Error verifying Firebase ID token:', error);
-    res.status(401).json({ error: 'Unauthorized: Invalid token' });
-    return;
-  }
+  req.user = {
+    uid,
+    name,
+    email,
+    isGuest,
+  };
+  next();
 };

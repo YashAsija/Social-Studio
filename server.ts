@@ -3,7 +3,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
-import { createPool } from './src/db/index.ts';
+import { createPool, isDatabaseConfigured } from './src/db/index.ts';
 import {
   addSocialAccountPost,
   createBrandAsset,
@@ -29,6 +29,7 @@ import {
   listPostAnalytics,
   listSocialAccountAudits,
   listSocialPublishLogs,
+  listUsers,
   listWorkspaces,
   updateBrandAsset,
   updateContentProject,
@@ -596,7 +597,7 @@ async function startServer() {
       status: 'ok' | 'degraded';
       service: string;
       timestamp: string;
-      database?: 'connected' | 'unreachable';
+      database?: 'connected' | 'unreachable' | 'local-store';
     } = {
       status: 'ok',
       service: 'social-studio',
@@ -604,15 +605,19 @@ async function startServer() {
     };
 
     if (req.query.check === 'db') {
-      try {
-        await createPool().query('SELECT 1');
-        payload.database = 'connected';
-      } catch (error) {
-        console.error('Health DB readiness probe failed:', error);
-        payload.status = 'degraded';
-        payload.database = 'unreachable';
-        res.status(503).json(payload);
-        return;
+      if (!isDatabaseConfigured()) {
+        payload.database = 'local-store';
+      } else {
+        try {
+          await createPool().query('SELECT 1');
+          payload.database = 'connected';
+        } catch (error) {
+          console.error('Health DB readiness probe failed:', error);
+          payload.status = 'degraded';
+          payload.database = 'unreachable';
+          res.status(503).json(payload);
+          return;
+        }
       }
     }
 
@@ -638,6 +643,25 @@ async function startServer() {
   app.use('/api/studio/voice-preview', aiExtractRateLimiter);
   app.use('/api/studio/predict', aiExtractRateLimiter);
   app.use('/api/strategy/remix-hook', aiExtractRateLimiter);
+
+  // List available local/guest accounts stored in DB (if reachable)
+  app.get('/api/accounts', async (_req, res) => {
+    try {
+      const dbUsers = await listUsers();
+      res.json({
+        accounts: dbUsers.map((u) => ({
+          uid: u.uid,
+          email: u.email,
+          displayName: u.displayName || 'Workspace Account',
+          isGuest: u.uid.startsWith('guest-'),
+          createdAt: u.createdAt,
+        })),
+      });
+    } catch {
+      // DB may not be configured yet; client falls back to localStorage accounts
+      res.json({ accounts: [] });
+    }
+  });
 
   // Authenticated profile + workspace list bootstrap
   app.get('/api/me', requireAuth, async (req: AuthRequest, res) => {

@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   ArrowLeftRight,
@@ -19,16 +18,23 @@ import {
   LogOut,
   Plus,
   Sparkles,
+  Trash2,
   User as UserIcon,
+  UserPlus,
   Users,
 } from 'lucide-react';
 import {
-  auth,
   authFetch,
-  logOut,
+  createGuestAccount,
+  createNamedAccount,
+  getActiveAccount,
+  listLocalAccounts,
+  mergeRemoteAccounts,
+  removeLocalAccount,
   setActiveWorkspaceId as setClientWorkspaceId,
-  signInWithGoogle,
-  switchGoogleAccount,
+  signOutAccount,
+  switchToAccount,
+  type LocalAccount,
 } from './lib/firebase.ts';
 import type {
   BrandAsset,
@@ -94,7 +100,7 @@ const NAV_ITEMS: Array<{
   { id: 'projects', label: 'Projects & Brand', shortLabel: 'Brand', icon: Briefcase },
 ];
 
-function getUserInitials(user: User | null): string {
+function getUserInitials(user: LocalAccount | null): string {
   const source = user?.displayName?.trim() || user?.email?.trim() || '';
   if (!source) return '';
   const parts = source.split(/[\s@._-]+/).filter(Boolean);
@@ -105,9 +111,12 @@ function getUserInitials(user: User | null): string {
 }
 
 export default function App() {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUser] = useState<LocalAccount | null>(null);
+  const [accounts, setAccounts] = useState<LocalAccount[]>([]);
   const [authReady, setAuthReady] = useState(false);
-  const [signingIn, setSigningIn] = useState(false);
+  const [newAccountName, setNewAccountName] = useState('');
+  const [newAccountEmail, setNewAccountEmail] = useState('');
+  const [menuNewAccountName, setMenuNewAccountName] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<NavTab>('workflow');
@@ -115,7 +124,6 @@ export default function App() {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
   const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
-  const [switchingAccount, setSwitchingAccount] = useState(false);
   const [avatarImgFailed, setAvatarImgFailed] = useState(false);
   const [openCreateWorkspace, setOpenCreateWorkspace] = useState(false);
   const [showOnboardingModal, setShowOnboardingModal] = useState(false);
@@ -132,6 +140,8 @@ export default function App() {
   const [suggestions, setSuggestions] = useState<StrategySuggestion[]>([]);
   const [loadingSuggestions, setLoadingSuggestions] = useState(false);
   const [dataLoading, setDataLoading] = useState(false);
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
+  const [bootstrapRetryTick, setBootstrapRetryTick] = useState(0);
 
   const [activeProject, setActiveProject] = useState<ContentProject | null>(null);
   const [draftPrompt, setDraftPrompt] = useState('');
@@ -212,23 +222,22 @@ export default function App() {
   }, [user?.uid, user?.photoURL]);
 
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (fbUser) => {
-      setUser(fbUser);
-      setAuthReady(true);
-      if (!fbUser) {
-        setClientWorkspaceId(null);
-        setWorkspaces([]);
-        setActiveWorkspaceId(null);
-        setVaultAssets([]);
-        setProjects([]);
-        setAnalytics([]);
-        setSocialAccounts([]);
-        setSuggestions([]);
-        setActiveProject(null);
-        setShowOnboardingModal(false);
-      }
-    });
-    return () => unsub();
+    const localList = listLocalAccounts();
+    const active = getActiveAccount();
+    setAccounts(localList);
+    setUser(active);
+    setAuthReady(true);
+
+    fetch('/api/accounts')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { accounts?: LocalAccount[] } | null) => {
+        if (data?.accounts && Array.isArray(data.accounts) && data.accounts.length > 0) {
+          setAccounts(mergeRemoteAccounts(data.accounts));
+        }
+      })
+      .catch(() => {
+        // ignore if DB is not connected yet
+      });
   }, []);
 
   const loadWorkspaceData = useCallback(
@@ -310,6 +319,7 @@ export default function App() {
       setSocialAccounts([]);
       setSuggestions([]);
       setActiveProject(null);
+      setBootstrapError(null);
       setDataLoading(true);
       try {
         const res = await authFetch('/api/me');
@@ -353,10 +363,9 @@ export default function App() {
         }
       } catch (err) {
         if (!cancelled) {
-          notify(
-            err instanceof Error ? err.message : 'Failed to initialize Social Studio.',
-            'error',
-          );
+          const msg = err instanceof Error ? err.message : 'Failed to initialize Social Studio.';
+          setBootstrapError(msg);
+          notify(msg, 'error');
         }
       } finally {
         if (!cancelled) setDataLoading(false);
@@ -368,7 +377,7 @@ export default function App() {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.uid]);
+  }, [user?.uid, bootstrapRetryTick]);
 
   const handleSelectWorkspace = useCallback(
     async (workspaceId: string) => {
@@ -478,53 +487,84 @@ export default function App() {
     }
   }, [activeWorkspace, exportingWorkspaceZip, apiFetchJson, notify, globalExportTimer]);
 
-  const handleSignIn = async () => {
-    setSigningIn(true);
-    setAuthError(null);
-    try {
-      await signInWithGoogle();
-    } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'Sign-in failed. Please try again.');
-    } finally {
-      setSigningIn(false);
-    }
-  };
-
-  const handleSwitchAccount = async () => {
-    if (switchingAccount) return;
-    const previousUid = user?.uid ?? null;
-    setSwitchingAccount(true);
-    try {
-      const cred = await switchGoogleAccount();
-      setAccountMenuOpen(false);
-      if (cred.user.uid !== previousUid) {
-        if (typeof window !== 'undefined') {
-          window.localStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY);
-        }
-        notify(`Switched account to ${cred.user.email || cred.user.displayName || 'Google account'}.`);
-      } else {
-        notify(`Signed in as ${cred.user.email || cred.user.displayName || 'current account'}.`);
-      }
-    } catch (err) {
-      const code = (err as { code?: string })?.code || '';
-      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
-        notify(
-          err instanceof Error ? err.message : 'Could not switch accounts. Please try again.',
-          'error',
-        );
-      }
-    } finally {
-      setSwitchingAccount(false);
-    }
-  };
-
-  const handleLogOut = async () => {
-    setAccountMenuOpen(false);
+  const resetSessionData = useCallback(() => {
+    setClientWorkspaceId(null);
+    setWorkspaces([]);
+    setActiveWorkspaceId(null);
+    setVaultAssets([]);
+    setProjects([]);
+    setAnalytics([]);
+    setSocialAccounts([]);
+    setSuggestions([]);
+    setActiveProject(null);
     setShowOnboardingModal(false);
     if (typeof window !== 'undefined') {
       window.localStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY);
     }
-    await logOut();
+  }, []);
+
+  const activateAccount = useCallback(
+    (account: LocalAccount, toastMsg?: string) => {
+      resetSessionData();
+      setAccounts(listLocalAccounts());
+      setUser(account);
+      setAccountMenuOpen(false);
+      setAuthError(null);
+      if (toastMsg) {
+        notify(toastMsg);
+      }
+    },
+    [resetSessionData, notify],
+  );
+
+  const handleContinueAsGuest = () => {
+    const guest = createGuestAccount();
+    activateAccount(guest, `Entered as ${guest.displayName} (isolated workspace).`);
+  };
+
+  const handleCreateAccount = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newAccountName.trim();
+    if (!trimmed) {
+      setAuthError('Please enter an account name.');
+      return;
+    }
+    const created = createNamedAccount(trimmed, newAccountEmail);
+    setNewAccountName('');
+    setNewAccountEmail('');
+    activateAccount(created, `Created & switched to "${created.displayName}".`);
+  };
+
+  const handleSelectExistingAccount = (uid: string) => {
+    const target = switchToAccount(uid);
+    if (!target) return;
+    activateAccount(target, `Switched to "${target.displayName}".`);
+  };
+
+  const handleDeleteLocalAccount = (uid: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const next = removeLocalAccount(uid);
+    setAccounts(next);
+    if (user?.uid === uid) {
+      resetSessionData();
+      setUser(null);
+    }
+  };
+
+  const handleCreateAccountFromMenu = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = menuNewAccountName.trim();
+    if (!trimmed) return;
+    const created = createNamedAccount(trimmed);
+    setMenuNewAccountName('');
+    activateAccount(created, `Created & switched to "${created.displayName}".`);
+  };
+
+  const handleLogOut = async () => {
+    setAccountMenuOpen(false);
+    resetSessionData();
+    signOutAccount();
+    setUser(null);
   };
 
   const markOnboardingSeen = useCallback(() => {
@@ -628,18 +668,103 @@ export default function App() {
                   Create separate projects with their own target personas, content pillars, brand colors, logos, voice guidelines, and asset vaults. Turn any brief into 9:16 Reels, 4:5 Carousels, cross-platform copy, pre-publish performance scores, and auto-scheduled posts.
                 </p>
 
-                <div className="pt-1 space-y-3">
-                  <motion.button
-                    type="button"
-                    whileHover={{ scale: 1.02 }}
-                    whileTap={{ scale: 0.97 }}
-                    transition={SPRING_SNAPPY}
-                    onClick={handleSignIn}
-                    disabled={signingIn}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-6 py-3 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 rounded-lg transition-colors cursor-pointer"
+                <div className="pt-1 space-y-5">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <motion.button
+                      type="button"
+                      whileHover={{ scale: 1.02 }}
+                      whileTap={{ scale: 0.97 }}
+                      transition={SPRING_SNAPPY}
+                      onClick={handleContinueAsGuest}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] rounded-lg transition-colors cursor-pointer"
+                    >
+                      <UserIcon className="w-4 h-4" />
+                      Continue as Guest
+                    </motion.button>
+                  </div>
+
+                  <form
+                    onSubmit={handleCreateAccount}
+                    className="p-4 rounded-xl border border-slate-200 bg-slate-50/70 space-y-3"
                   >
-                    {signingIn ? 'Signing in...' : 'Sign in with Google'}
-                  </motion.button>
+                    <div className="text-xs font-semibold text-[#0B132B] flex items-center gap-1.5">
+                      <UserPlus className="w-3.5 h-3.5 text-[#2563EB]" />
+                      Create a Separate Account (Segregated Data)
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <input
+                        type="text"
+                        value={newAccountName}
+                        onChange={(e) => setNewAccountName(e.target.value)}
+                        placeholder="Account name (e.g. Client A, Personal)"
+                        className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#2563EB]"
+                      />
+                      <input
+                        type="text"
+                        value={newAccountEmail}
+                        onChange={(e) => setNewAccountEmail(e.target.value)}
+                        placeholder="Optional label / email"
+                        className="px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-[#2563EB]"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#0B132B] hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Create Account &amp; Enter
+                    </button>
+                  </form>
+
+                  {accounts.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-slate-600">
+                        Existing Accounts ({accounts.length})
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {accounts.map((acc) => (
+                          <div
+                            key={acc.uid}
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => handleSelectExistingAccount(acc.uid)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                handleSelectExistingAccount(acc.uid);
+                              }
+                            }}
+                            className="p-2.5 rounded-xl border border-slate-200 bg-white hover:border-[#2563EB]/50 hover:bg-blue-50/30 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="w-7 h-7 rounded-full bg-[#0B132B] text-white text-[10px] font-semibold flex items-center justify-center shrink-0">
+                                {getUserInitials(acc) || <UserIcon className="w-3.5 h-3.5" />}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-[#0B132B] truncate flex items-center gap-1.5">
+                                  <span className="truncate">{acc.displayName}</span>
+                                  {acc.isGuest && (
+                                    <span className="px-1.5 py-0.5 text-[9px] font-medium rounded bg-slate-100 text-slate-600 shrink-0">
+                                      Guest
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-slate-500 truncate">{acc.email}</div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              title="Remove account from this browser"
+                              onClick={(e) => handleDeleteLocalAccount(acc.uid, e)}
+                              className="p-1 rounded text-slate-400 hover:text-red-600 hover:bg-red-50 transition-colors cursor-pointer shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {authError && <p className="text-xs text-red-600">{authError}</p>}
                 </div>
@@ -733,8 +858,13 @@ export default function App() {
       <div className="px-3 py-2.5 border-b border-slate-100 flex items-center gap-2.5">
         {renderAccountAvatar('md')}
         <div className="min-w-0">
-          <div className="text-xs font-semibold text-[#0B132B] truncate">
-            {user?.displayName || 'Google Account'}
+          <div className="text-xs font-semibold text-[#0B132B] truncate flex items-center gap-1.5">
+            <span className="truncate">{user?.displayName || 'Workspace Account'}</span>
+            {user?.isGuest && (
+              <span className="px-1.5 py-0.5 text-[9px] font-medium rounded bg-slate-100 text-slate-600 shrink-0">
+                Guest
+              </span>
+            )}
           </div>
           {user?.email && (
             <div className="text-[11px] text-slate-500 truncate">{user.email}</div>
@@ -742,31 +872,78 @@ export default function App() {
         </div>
       </div>
 
+      {accounts.length > 1 && (
+        <div className="p-1.5 border-b border-slate-100 max-h-44 overflow-y-auto space-y-0.5">
+          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+            Switch Account
+          </div>
+          {accounts.map((acc) => {
+            const isCurrent = acc.uid === user?.uid;
+            return (
+              <button
+                key={acc.uid}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  if (!isCurrent) handleSelectExistingAccount(acc.uid);
+                }}
+                className={`w-full px-2 py-1.5 rounded-lg text-left text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                  isCurrent
+                    ? 'bg-blue-50 text-[#2563EB] font-semibold'
+                    : 'text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span className="truncate flex items-center gap-1.5 min-w-0">
+                  <span className="truncate">{acc.displayName}</span>
+                  {acc.isGuest && (
+                    <span className="px-1 py-0.5 text-[9px] rounded bg-slate-100 text-slate-500 shrink-0">
+                      Guest
+                    </span>
+                  )}
+                </span>
+                {isCurrent && <Check className="w-3.5 h-3.5 shrink-0" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <form onSubmit={handleCreateAccountFromMenu} className="p-2 border-b border-slate-100 flex gap-1.5">
+        <input
+          type="text"
+          value={menuNewAccountName}
+          onChange={(e) => setMenuNewAccountName(e.target.value)}
+          placeholder="New account name..."
+          className="flex-1 min-w-0 px-2 py-1 text-xs border border-slate-200 rounded-md focus:outline-none focus:border-[#2563EB]"
+        />
+        <button
+          type="submit"
+          title="Create & switch to new account"
+          className="px-2 py-1 text-xs font-semibold text-white bg-[#0B132B] hover:bg-slate-800 rounded-md cursor-pointer shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5" />
+        </button>
+      </form>
+
       <div className="p-1.5 flex flex-col gap-0.5">
         <button
           type="button"
           role="menuitem"
-          onClick={handleSwitchAccount}
-          disabled={switchingAccount}
-          className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0B132B] disabled:opacity-50 flex items-center gap-2 transition-colors cursor-pointer"
+          onClick={handleContinueAsGuest}
+          className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-[#0B132B] flex items-center gap-2 transition-colors cursor-pointer"
         >
-          {switchingAccount ? (
-            <Loader2 className="w-3.5 h-3.5 text-[#2563EB] animate-spin shrink-0" />
-          ) : (
-            <ArrowLeftRight className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
-          )}
-          <span>{switchingAccount ? 'Switching account...' : 'Switch account'}</span>
+          <UserPlus className="w-3.5 h-3.5 text-[#2563EB] shrink-0" />
+          <span>New guest account</span>
         </button>
 
         <button
           type="button"
           role="menuitem"
           onClick={handleLogOut}
-          disabled={switchingAccount}
-          className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-50 flex items-center gap-2 transition-colors cursor-pointer"
+          className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-slate-600 hover:bg-slate-50 flex items-center gap-2 transition-colors cursor-pointer"
         >
-          <LogOut className="w-3.5 h-3.5 shrink-0" />
-          <span>Log out</span>
+          <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+          <span>All accounts / Exit</span>
         </button>
       </div>
     </>
@@ -929,35 +1106,6 @@ export default function App() {
             )}
           </div>
 
-          {/* Center Horizontal Navigation on Wide Desktop (xl+) with smooth spring active underline */}
-          <nav aria-label="Main navigation" className="hidden xl:flex items-center gap-3.5 2xl:gap-5 text-xs font-medium text-slate-600 shrink-0">
-            {NAV_ITEMS.map((item) => {
-              const isActive = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-current={isActive ? 'page' : undefined}
-                  onClick={() => setActiveTab(item.id)}
-                  className={`relative py-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                    isActive
-                      ? 'text-[#0B132B] font-semibold'
-                      : 'hover:text-[#0B132B]'
-                  }`}
-                >
-                  {item.label}
-                  {isActive && (
-                    <motion.span
-                      layoutId="topnav-active-underline"
-                      transition={SPRING_SNAPPY}
-                      className="absolute left-0 right-0 -bottom-0.5 h-[2px] rounded-full bg-[#2563EB]"
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </nav>
-
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <motion.button
               type="button"
@@ -1111,7 +1259,23 @@ export default function App() {
                   activeTab !== 'projects' &&
                   activeTab !== 'workflow') ? (
                   <div className="max-w-[1320px] mx-auto px-4 sm:px-6 py-16 text-sm text-slate-500">
-                    Loading your {APP_NAME} workspace...
+                    {bootstrapError && !dataLoading ? (
+                      <div className="max-w-md space-y-3">
+                        <div className="text-sm font-semibold text-red-600">
+                          Could not load your {APP_NAME} workspace
+                        </div>
+                        <p className="text-xs text-slate-600">{bootstrapError}</p>
+                        <button
+                          type="button"
+                          onClick={() => setBootstrapRetryTick((t) => t + 1)}
+                          className="px-3.5 py-2 rounded-lg text-xs font-semibold text-white bg-[#2563EB] hover:bg-[#1D4ED8] cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    ) : (
+                      <>Loading your {APP_NAME} workspace...</>
+                    )}
                   </div>
                 ) : activeTab === 'workflow' ? (
                   <WorkflowGuideView
