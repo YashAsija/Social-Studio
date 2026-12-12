@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <script>
+      (function () {
+        var isExtFetchError = function (filename, message, stack) {
+          var src = String(filename || '') + ' ' + String(stack || '');
+          var msg = String(message || '');
+          return (
+            (src.indexOf('chrome-extension://') !== -1 ||
+              src.indexOf('moz-extension://') !== -1) &&
+            msg.indexOf('Cannot set property fetch') !== -1
+          );
+        };
+        window.addEventListener(
+          'error',
+          function (e) {
+            if (isExtFetchError(e.filename, e.message, e.error && e.error.stack)) {
+              e.preventDefault();
+              e.stopImmediatePropagation();
+            }
+          },
+          true,
+        );
+      })();
+    </script>
+    <title>Social Studio — Multi-Brand AI Marketing &amp; Content Studio</title>
+    <meta
+      name="description"
+      content="Create isolated brand projects with custom personas, content pillars, asset vaults, AI Reels, Carousels, auto-scheduling, and performance predictions."
+    />
+    <meta property="og:title" content="Social Studio — Multi-Brand AI Marketing & Content Studio" />
+    <meta
+      property="og:description"
+      content="Create isolated brand projects with custom personas, content pillars, asset vaults, AI Reels, Carousels, auto-scheduling, and performance predictions."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body class="bg-white text-[#0B132B] antialiased selection:bg-[#2563EB]/15 selection:text-[#1D4ED8]">
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
